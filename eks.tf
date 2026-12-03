@@ -5,11 +5,15 @@ locals {
     arn               = aws_eks_cluster.this[0].arn
     version           = aws_eks_cluster.this[0].version
     security_group_id = aws_eks_cluster.this[0].vpc_config[0].cluster_security_group_id
+    endpoint          = aws_eks_cluster.this[0].endpoint
+    ca_certificate    = aws_eks_cluster.this[0].certificate_authority[0].data
     } : {
     name              = data.aws_eks_cluster.existing[0].name
     arn               = data.aws_eks_cluster.existing[0].arn
     version           = data.aws_eks_cluster.existing[0].version
     security_group_id = data.aws_eks_cluster.existing[0].vpc_config[0].cluster_security_group_id
+    endpoint          = data.aws_eks_cluster.existing[0].endpoint
+    ca_certificate    = data.aws_eks_cluster.existing[0].certificate_authority[0].data
   }
 }
 

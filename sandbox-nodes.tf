@@ -7,6 +7,15 @@
 locals {
   sandbox_label = "levelplane.ai/sandbox"
 
+  gvisor_url = coalesce(
+    var.sandbox_nodes.gvisor_url,
+    "https://storage.googleapis.com/gvisor/releases/release/${var.sandbox_nodes.gvisor_release}/x86_64/gvisor.tar.bz2",
+  )
+  # s3://<bucket>/<key>: read with the node's own role (AL2023 has the AWS CLI), through the
+  # VPC's S3 endpoint, so an air-gapped node gets it too.
+  gvisor_s3       = startswith(local.gvisor_url, "s3://") ? regex("^s3://([^/]+)/(.+)$", local.gvisor_url) : null
+  gvisor_download = local.gvisor_s3 == null ? "curl -fsSL --retry 5 -o \"$dir/gvisor.tar.bz2\" \"${local.gvisor_url}\"" : "aws s3 cp --only-show-errors --region ${local.region} \"${local.gvisor_url}\" \"$dir/gvisor.tar.bz2\""
+
   # A managed node group adds its own NodeConfig (the cluster) to this; nodeadm merges the
   # containerd table into its default config, version 3 on containerd 2, before it starts
   # containerd, after the script has run.
@@ -30,10 +39,8 @@ locals {
 
     #!/bin/bash
     set -euo pipefail
-    release="${var.sandbox_nodes.gvisor_release}"
     dir="$(mktemp -d)"
-    curl -fsSL --retry 5 -o "$dir/gvisor.tar.bz2" \
-      "https://storage.googleapis.com/gvisor/releases/release/$release/x86_64/gvisor.tar.bz2"
+    ${local.gvisor_download}
     echo "${var.sandbox_nodes.gvisor_sha512}  $dir/gvisor.tar.bz2" | sha512sum -c -
     # runsc, its containerd shim, and gvisor-bin/, the helpers runsc starts from beside it.
     tar -xjf "$dir/gvisor.tar.bz2" -C /usr/local/bin --no-same-owner
@@ -105,4 +112,19 @@ resource "aws_eks_node_group" "sandboxes" {
   }
 
   depends_on = [aws_iam_role_policy_attachment.nodes, aws_eks_addon.before_nodes]
+}
+
+resource "aws_iam_role_policy" "nodes_gvisor" {
+  count = var.sandbox_nodes.create && local.gvisor_s3 != null ? 1 : 0
+
+  name = "gvisor-download"
+  role = aws_iam_role.nodes[0].id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = "s3:GetObject"
+      Resource = "arn:${local.partition}:s3:::${local.gvisor_s3[0]}/${local.gvisor_s3[1]}"
+    }]
+  })
 }

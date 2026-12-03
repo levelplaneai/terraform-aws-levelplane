@@ -1,3 +1,8 @@
+variable "mode" {
+  description = "byoc, self-hosted or air-gapped, as the root module's."
+  type        = string
+}
+
 variable "name" {
   type = string
 }
@@ -18,25 +23,25 @@ variable "vpc_id" {
   type = string
 }
 
+variable "vpc_cidr" {
+  description = "Pods' addresses (the VPC CNI gives them the VPC's): whose X-Forwarded-For the control plane believes."
+  type        = string
+}
+
 variable "control_plane_url" {
-  description = "Levelplane's control plane, which this data plane links to (BYOC). Null: the release runs its own."
+  description = "Levelplane's control plane, which a byoc data plane links to."
   type        = string
   default     = null
 }
 
 variable "relay_url" {
-  type    = string
-  default = null
+  description = "Levelplane's relay, which a byoc data plane delivers through."
+  type        = string
+  default     = null
 }
 
 variable "files_bucket" {
   type = string
-}
-
-variable "relay_chunks" {
-  description = "The release's own relay keeps its chunks in the files bucket."
-  type        = bool
-  default     = false
 }
 
 variable "tenant_keys_prefix" {
@@ -52,7 +57,7 @@ variable "database_host" {
 }
 
 variable "database_setup" {
-  description = "The Job that creates the apps' users and the data plane's database, as the master user: the Secrets Manager secret holding its credentials, and the Kubernetes service account allowed to read it. Null: no Job."
+  description = "The Job that creates the apps' users and databases, as the master user: the Secrets Manager secret holding its credentials, and the Kubernetes service account allowed to read it. Null: no Job."
   type = object({
     admin_secret_arn = string
     service_account  = string
@@ -61,14 +66,40 @@ variable "database_setup" {
 }
 
 variable "external_secrets" {
-  description = "Kubernetes Secret name => Secrets Manager secret (name or ARN) External Secrets copies into it."
-  type        = map(string)
+  description = "Kubernetes Secret name => the Secrets Manager secrets (names or ARNs) External Secrets copies into it, a later one's keys winning."
+  type        = map(list(string))
 }
 
 variable "bedrock" {
   type = object({
     geography = string
     models    = object({ fast = string, standard = string })
+  })
+  default = null
+}
+
+variable "anthropic_api" {
+  description = "The agent's models on Anthropic's API, with the key in the dp-app Secret (where bedrock is null and the install reaches the internet)."
+  type        = bool
+  default     = false
+}
+
+variable "sign_in" {
+  description = "The OIDC provider of a control plane that runs here."
+  type = object({
+    issuer    = string
+    client_id = string
+  })
+  default = null
+}
+
+variable "first_workspace" {
+  description = "The workspace a control plane that runs here makes (controlPlane.bootstrap)."
+  type = object({
+    name    = string
+    slug    = string
+    domains = list(string)
+    admins  = list(string)
   })
   default = null
 }
@@ -84,11 +115,19 @@ variable "email" {
 
 variable "ingress" {
   type = object({
-    web_hostname        = string
-    public_api_hostname = optional(string)
-    certificate_arn     = string
+    web_hostname            = string
+    control_plane_hostname  = optional(string)
+    exchange_relay_hostname = optional(string)
+    public_api_hostname     = optional(string)
+    certificate_arn         = string
   })
   default = null
+}
+
+variable "image_registry" {
+  description = "Where every image is copied to (the chart's global.imageRegistry). Null: their public registries."
+  type        = string
+  default     = null
 }
 
 variable "sandbox_runtime_class" {
@@ -102,8 +141,15 @@ variable "sandbox_label" {
   default = "levelplane.ai/sandbox"
 }
 
+variable "sandbox_secret" {
+  description = "The Kubernetes Secret with the sandbox-token: dp-sandbox where the module generates it, else dp-app."
+  type        = string
+  default     = "dp-app"
+}
+
 variable "sandbox_token_sha256" {
-  type = string
+  type    = string
+  default = null
 }
 
 variable "costing_worker_role_arn" {

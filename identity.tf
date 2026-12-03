@@ -44,7 +44,7 @@ locals {
         policies        = [data.aws_iam_policy_document.database_setup[0].json]
       }
     } : {},
-    var.files.relay ? {
+    local.own_control_plane ? {
       relay = {
         namespace       = local.namespace
         service_account = local.service_accounts.relay
@@ -108,7 +108,7 @@ data "aws_iam_policy_document" "combined" {
 
   source_policy_documents = concat(
     each.value.policies,
-    var.bedrock != null && contains(local.model_callers, each.key) ? [data.aws_iam_policy_document.bedrock[0].json] : [],
+    local.bedrock != null && contains(local.model_callers, each.key) ? [data.aws_iam_policy_document.bedrock[0].json] : [],
   )
 }
 
@@ -306,13 +306,13 @@ data "aws_iam_policy_document" "exchange_signing" {
 # they route to in any of its regions. The account subscribes to each model once, through AWS
 # Marketplace, on the first call of someone allowed to (README): never these pods.
 data "aws_iam_policy_document" "bedrock" {
-  count = var.bedrock == null ? 0 : 1
+  count = local.bedrock == null ? 0 : 1
 
   statement {
     sid     = "Bedrock"
     actions = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
     resources = [
-      "arn:${local.partition}:bedrock:${local.region}:${local.account_id}:inference-profile/${var.bedrock.geography}.anthropic.*",
+      "arn:${local.partition}:bedrock:${local.region}:${local.account_id}:inference-profile/${local.bedrock.geography}.anthropic.*",
       "arn:${local.partition}:bedrock:*::foundation-model/anthropic.*",
     ]
   }

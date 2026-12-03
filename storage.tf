@@ -72,7 +72,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "files" {
   # A relay chunk is written before its envelope commits: one whose upload never committed
   # is named by nothing, and goes at this age.
   dynamic "rule" {
-    for_each = var.files.relay ? [1] : []
+    for_each = local.own_control_plane ? [1] : []
     content {
       id     = "unposted-relay-chunks"
       status = "Enabled"

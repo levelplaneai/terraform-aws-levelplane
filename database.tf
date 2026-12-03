@@ -1,6 +1,6 @@
-# The data plane's Postgres, and Temporal's beside it (the chart's bundled Temporal creates
-# its two databases as its own user). Private, reached from the cluster's nodes only, TLS
-# required (RDS's default from Postgres 15).
+# The data plane's Postgres, Temporal's beside it (the chart's bundled Temporal creates its
+# two databases as its own user), and the control plane's where it runs here. Private,
+# reached from the cluster's nodes only, TLS required (RDS's default from Postgres 15).
 
 locals {
   database_host = var.database.create ? aws_db_instance.this[0].address : var.database.host
@@ -83,6 +83,11 @@ ephemeral "random_password" "temporal" {
   special = false
 }
 
+ephemeral "random_password" "control_plane" {
+  length  = 32
+  special = false
+}
+
 resource "aws_secretsmanager_secret_version" "data_plane_db" {
   count = var.database.create ? 1 : 0
 
@@ -104,6 +109,21 @@ resource "aws_secretsmanager_secret_version" "temporal_db" {
 
   secret_id                = aws_secretsmanager_secret.this["temporal-db"].id
   secret_string_wo         = jsonencode({ password = ephemeral.random_password.temporal.result })
+  secret_string_wo_version = var.database.password_version
+
+  lifecycle {
+    replace_triggered_by = [aws_db_instance.this[0].id]
+  }
+}
+
+resource "aws_secretsmanager_secret_version" "control_plane_db" {
+  count = var.database.create && local.own_control_plane ? 1 : 0
+
+  secret_id = aws_secretsmanager_secret.this["cp-db"].id
+  secret_string_wo = jsonencode({
+    database-url = "postgresql+asyncpg://control_plane:${ephemeral.random_password.control_plane.result}@${aws_db_instance.this[0].address}:5432/control_plane?ssl=require"
+    password     = ephemeral.random_password.control_plane.result
+  })
   secret_string_wo_version = var.database.password_version
 
   lifecycle {
