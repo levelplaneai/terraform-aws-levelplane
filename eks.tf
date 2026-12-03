@@ -150,6 +150,40 @@ resource "aws_eks_addon" "coredns" {
   depends_on = [aws_eks_node_group.apps]
 }
 
+# The EBS CSI driver, for the volumes of the bundled monitoring's metrics (Mimir), through
+# its own Pod Identity role. A cluster of your own runs it already, or Mimir's pods wait.
+resource "aws_eks_addon" "ebs_csi" {
+  count = var.cluster.create && local.bundled_monitoring ? 1 : 0
+
+  cluster_name                = aws_eks_cluster.this[0].name
+  addon_name                  = "aws-ebs-csi-driver"
+  resolve_conflicts_on_create = "OVERWRITE"
+  resolve_conflicts_on_update = "OVERWRITE"
+  pod_identity_association {
+    role_arn        = aws_iam_role.ebs_csi[0].arn
+    service_account = "ebs-csi-controller-sa"
+  }
+  tags = local.tags
+
+  depends_on = [aws_eks_node_group.apps, aws_eks_addon.before_nodes]
+}
+
+resource "aws_iam_role" "ebs_csi" {
+  count = var.cluster.create && local.bundled_monitoring ? 1 : 0
+
+  name               = "${var.name}-ebs-csi"
+  description        = "kube-system/ebs-csi-controller-sa in EKS cluster ${local.cluster.name}, through Pod Identity"
+  assume_role_policy = data.aws_iam_policy_document.pod_identity_assume.json
+  tags               = local.tags
+}
+
+resource "aws_iam_role_policy_attachment" "ebs_csi" {
+  count = length(aws_iam_role.ebs_csi)
+
+  role       = aws_iam_role.ebs_csi[0].name
+  policy_arn = "arn:${local.partition}:iam::aws:policy/service-role/AmazonEBSCSIDriverPolicy"
+}
+
 # Nodes: what every node needs (joining, the VPC CNI's addresses, pulling EKS's images).
 resource "aws_iam_role" "nodes" {
   count = var.cluster.create || var.sandbox_nodes.create ? 1 : 0
@@ -236,5 +270,5 @@ resource "aws_eks_node_group" "apps" {
     ignore_changes = [scaling_config[0].desired_size]
   }
 
-  depends_on = [aws_iam_role_policy_attachment.nodes, aws_eks_addon.before_nodes]
+  depends_on = [aws_iam_role_policy_attachment.nodes, aws_eks_addon.before_nodes, terraform_data.cni_leftovers]
 }

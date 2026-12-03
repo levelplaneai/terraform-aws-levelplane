@@ -46,9 +46,15 @@ output "external_secrets_values" {
 }
 
 output "images" {
-  description = "The images the manifests and the controllers run, by their source: copy them to image_registry, keeping each repository."
+  description = "The images the manifests, the controllers and monitoring run, by their source: copy them to image_registry, keeping each repository."
   value = concat(
     [for i in local.images : "${i.registry}/${i.repository}:${i.tag}@${i.digest}"],
     [for c in local.controllers : "${c.image.registry}/${c.image.repository}:${c.image.tag}"],
+    local.monitoring_images,
   )
+}
+
+output "monitoring_releases" {
+  description = "The monitoring charts, by release name, with their repository, version and values: installed in the monitoring namespace, after cluster_manifests."
+  value       = local.monitoring_releases
 }

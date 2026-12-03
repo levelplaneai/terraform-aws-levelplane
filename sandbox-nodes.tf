@@ -111,7 +111,7 @@ resource "aws_eks_node_group" "sandboxes" {
     ignore_changes = [scaling_config[0].desired_size]
   }
 
-  depends_on = [aws_iam_role_policy_attachment.nodes, aws_eks_addon.before_nodes]
+  depends_on = [aws_iam_role_policy_attachment.nodes, aws_eks_addon.before_nodes, terraform_data.cni_leftovers]
 }
 
 resource "aws_iam_role_policy" "nodes_gvisor" {

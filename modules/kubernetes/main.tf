@@ -126,6 +126,8 @@ locals {
       )
       web = merge(
         { session = { existingSecret = local.secret.dp-web } },
+        # Grafana at <web>/grafana, where the install runs its own (monitoring.tf).
+        local.bundled_monitoring ? { grafanaUrl = local.grafana_url } : {},
         local.hostname.web == null ? {} : { publicUrl = "https://${local.hostname.web}" },
       )
       temporal = {
@@ -135,6 +137,12 @@ locals {
           visibility = { sql = local.temporal_sql }
         } } } }
       }
+      # Every app's traces, metrics and logs to Alloy (monitoring.tf), labelled with the
+      # cluster as its Kubernetes metrics are. Without monitoring, nothing is exported.
+      telemetry = local.monitoring_enabled ? {
+        otlpEndpoint = local.alloy_receiver, otlpLogs = true, clusterName = var.name
+      } : { otlpEndpoint = "", otlpLogs = false, clusterName = var.name }
+      dashboards = { enabled = local.bundled_monitoring }
       # Generated, it's in the dp-app Secret too; collab, when you turn it on, reads it there.
       collab = { ticketKey = { existingSecret = local.secret.dp-app } }
       sandbox = {
@@ -171,6 +179,17 @@ locals {
         }
       }
     },
+    # Every upload is checked for viruses, in every install: while no clamd pod is ready,
+    # uploads are refused. freshclam keeps the signatures current from ClamAV's CDN, or
+    # from a mirror; an air-gapped install without one keeps its image's signatures.
+    {
+      clamav = {
+        enabled = true
+        freshclam = var.clamav_mirror != null ? { enabled = true, mirror = var.clamav_mirror } : (
+          local.air_gapped ? { enabled = false, mirror = "database.clamav.net" } : { enabled = true, mirror = "database.clamav.net" }
+        )
+      }
+    },
     # Pod Identity needs no annotation; any annotation gives the costing worker a service
     # account of its own, which its role is associated with.
     var.costing_worker_role_arn == null ? {} : {
@@ -202,7 +221,7 @@ locals {
       metadata   = { name = local.secret_store }
       spec = {
         provider   = { aws = { service = "SecretsManager", region = var.region } }
-        conditions = [{ namespaces = [var.namespace] }]
+        conditions = [{ namespaces = concat([var.namespace], local.monitoring_enabled ? [local.monitoring_namespace] : []) }]
       }
     }],
     [for k8s, sources in var.external_secrets : {
@@ -218,6 +237,7 @@ locals {
       }
     }],
     [for m in [local.database_setup_account, local.database_setup_job] : m if var.database_setup != null],
+    local.monitoring_manifests,
   )
 
   # Creates each app's user and database (Temporal creates its own two databases), neither

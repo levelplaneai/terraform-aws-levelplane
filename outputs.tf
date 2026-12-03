@@ -35,7 +35,16 @@ module "kubernetes" {
     public_api_hostname     = var.ingress.public_api_hostname
     certificate_arn         = local.issued_certificate_arn
   }
-  image_registry        = var.image_registry
+  image_registry = var.image_registry
+  clamav_mirror  = var.clamav_mirror
+  monitoring = {
+    enabled        = var.telemetry.enabled
+    otlp_endpoint  = var.telemetry.otlp_endpoint
+    otlp_auth      = var.telemetry.otlp_auth
+    retention_days = var.telemetry.retention_days
+    buckets        = { for k, b in aws_s3_bucket.monitoring : k => b.bucket }
+    secret         = try(aws_secretsmanager_secret.this["monitoring-given"].name, null)
+  }
   sandbox_runtime_class = var.sandbox_nodes.create
   sandbox_label         = local.sandbox_label
   sandbox_secret        = var.generate_secrets ? "dp-sandbox" : "dp-app"
@@ -80,12 +89,15 @@ output "kubernetes" {
 output "install" {
   description = "What the install submodule (modules/install) puts in the cluster."
   value = {
-    region             = local.region
-    namespace          = local.namespace
-    release            = var.kubernetes.release
-    helm_values        = module.kubernetes.helm_values
-    manifests          = module.kubernetes.manifests
-    controllers        = module.kubernetes.controllers
+    region      = local.region
+    namespace   = local.namespace
+    release     = var.kubernetes.release
+    helm_values = module.kubernetes.helm_values
+    manifests   = module.kubernetes.manifests
+    controllers = module.kubernetes.controllers
+    monitoring  = module.kubernetes.monitoring_releases
+    # Mimir's volumes need the EBS CSI driver running first.
+    ebs_csi_driver     = one(aws_eks_addon.ebs_csi[*].id)
     external_secrets   = module.kubernetes.external_secrets_values
     load_balancer      = var.ingress == null ? null : module.kubernetes.aws_load_balancer_controller_values
     password_version   = var.database.password_version
@@ -117,7 +129,7 @@ output "database_host" {
 }
 
 output "images" {
-  description = "The images that cluster_manifests and the two controllers run. An air-gapped install copies them to image_registry, with the chart's images."
+  description = "The images that cluster_manifests, the two controllers and monitoring run. An air-gapped install copies them to image_registry, with the chart's images."
   value       = module.kubernetes.images
 }
 

@@ -51,6 +51,14 @@ locals {
         policies        = [data.aws_iam_policy_document.relay.json]
       }
     } : {},
+    # The bundled monitoring's backends, each on its own bucket (monitoring.tf).
+    {
+      for k, b in local.monitoring_backends : b.service_account => {
+        namespace       = local.monitoring_namespace
+        service_account = b.service_account
+        policies        = [data.aws_iam_policy_document.monitoring[k].json]
+      }
+    },
     var.ingress == null ? {} : {
       aws-load-balancer-controller = {
         namespace       = "kube-system"

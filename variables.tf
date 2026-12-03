@@ -259,6 +259,17 @@ variable "email" {
   default = null
 }
 
+variable "clamav_mirror" {
+  description = "Every install checks uploads for viruses with ClamAV, whose signatures come from ClamAV's CDN. An air-gapped install can't reach it: give a mirror of your own (https), or the signatures stay those of the chart's image until its next release."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.clamav_mirror == null || startswith(coalesce(var.clamav_mirror, "-"), "https://")
+    error_message = "clamav_mirror starts with https://."
+  }
+}
+
 variable "image_registry" {
   description = "The registry that holds a copy of every image, for the chart's global.imageRegistry and the database_setup Job. Air-gapped installs need it. Null: the images' public registries."
   type        = string
@@ -304,7 +315,8 @@ variable "secrets" {
   description = <<-EOT
     The secrets you give. enrollment_code is Levelplane's, for a byoc install.
     oidc_client_secret is your OIDC client's, for a self-hosted or air-gapped install.
-    anthropic_api_key is needed with bedrock = null. Ephemeral: Terraform writes them to
+    anthropic_api_key is needed with bedrock = null. otlp_username and otlp_password
+    (telemetry.otlp_auth = "basic") or otlp_token ("bearer") are your OTLP endpoint's. Ephemeral: Terraform writes them to
     Secrets Manager and keeps none. It writes them on the first apply, and again each time
     you raise secrets_version, so give all of them then.
   EOT
@@ -312,9 +324,48 @@ variable "secrets" {
     enrollment_code    = optional(string)
     oidc_client_secret = optional(string)
     anthropic_api_key  = optional(string)
+    otlp_username      = optional(string)
+    otlp_password      = optional(string)
+    otlp_token         = optional(string)
   })
   default   = {}
   ephemeral = true
+}
+
+variable "telemetry" {
+  description = <<-EOT
+    Where the install's monitoring goes: the pods' logs, the cluster's metrics, and the
+    apps' traces, metrics and logs. Empty: a Grafana stack in the cluster (Loki, Tempo,
+    Mimir, on buckets of their own), which admins open at https://<web_hostname>/grafana.
+    With otlp_endpoint: there, over OTLP/HTTP, and nothing is stored here. otlp_auth is
+    none, basic (secrets.otlp_username and otlp_password) or bearer (secrets.otlp_token).
+    retention_days is how long the bundled stack keeps data. enabled = false installs no
+    monitoring at all.
+  EOT
+  type = object({
+    enabled        = optional(bool, true)
+    otlp_endpoint  = optional(string)
+    otlp_auth      = optional(string, "none")
+    retention_days = optional(number, 30)
+  })
+  default = {}
+
+  validation {
+    condition     = var.telemetry.enabled || var.telemetry.otlp_endpoint == null
+    error_message = "telemetry.otlp_endpoint sends monitoring somewhere: leave telemetry.enabled on."
+  }
+  validation {
+    condition     = contains(["none", "basic", "bearer"], var.telemetry.otlp_auth)
+    error_message = "telemetry.otlp_auth is none, basic or bearer."
+  }
+  validation {
+    condition     = var.telemetry.otlp_endpoint == null || can(regex("^https?://", var.telemetry.otlp_endpoint))
+    error_message = "telemetry.otlp_endpoint is a URL: https://..."
+  }
+  validation {
+    condition     = var.telemetry.otlp_endpoint != null || var.telemetry.otlp_auth == "none"
+    error_message = "telemetry.otlp_auth is for an otlp_endpoint: set one."
+  }
 }
 
 variable "secrets_version" {

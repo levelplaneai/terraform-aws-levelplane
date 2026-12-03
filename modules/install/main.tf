@@ -57,6 +57,24 @@ resource "helm_release" "manifests" {
   depends_on = [helm_release.external_secrets]
 }
 
+# Monitoring (docs/specs/v3-install-monitoring.md): Alloy, and without an OTLP endpoint of
+# yours, Loki, Tempo, Mimir and Grafana, in the monitoring namespace the manifests make.
+resource "helm_release" "monitoring" {
+  for_each = local.install.monitoring
+
+  replace    = true # see the levelplane release
+  name       = each.key
+  namespace  = "monitoring"
+  repository = coalesce(var.chart_registry, each.value.repository)
+  chart      = each.value.chart
+  version    = each.value.version
+  values     = [each.value.values]
+  wait       = true
+  timeout    = 900
+
+  depends_on = [helm_release.manifests]
+}
+
 resource "helm_release" "aws_load_balancer_controller" {
   # By the load balancer's name, known at plan: the controller's values aren't, on a first
   # apply.

@@ -192,3 +192,28 @@ resource "aws_vpc_endpoint" "interface" {
   private_dns_enabled = true
   tags                = merge(local.tags, { Name = "${var.name}-${each.value}" })
 }
+
+# The VPC CNI gives a node more network interfaces as its pods need them, and a node
+# terminated during a destroy can leave one behind, detached: a subnet holding one can't be
+# deleted, nor the cluster's security group, which EKS then leaves behind with the VPC. Run
+# after the node groups go and before the cluster does, this deletes the CNI's leftovers of
+# this cluster (with the AWS CLI, as the cluster's token).
+resource "terraform_data" "cni_leftovers" {
+  count = var.network.create && var.cluster.create ? 1 : 0
+
+  input = { cluster = local.cluster_name, region = local.region, vpc = aws_vpc.this[0].id }
+
+  provisioner "local-exec" {
+    when    = destroy
+    command = <<-EOT
+      for eni in $(aws ec2 describe-network-interfaces --region '${self.input.region}' \
+          --filters Name=vpc-id,Values='${self.input.vpc}' Name=status,Values=available \
+          'Name=tag:cluster.k8s.amazonaws.com/name,Values=${self.input.cluster}' \
+          --query 'NetworkInterfaces[].NetworkInterfaceId' --output text); do
+        aws ec2 delete-network-interface --region '${self.input.region}' --network-interface-id "$eni"
+      done
+    EOT
+  }
+
+  depends_on = [aws_eks_cluster.this]
+}

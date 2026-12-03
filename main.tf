@@ -65,6 +65,8 @@ locals {
     } : {},
     # smtp-password: Terraform's (email.tf).
     var.email == null ? {} : { dp-email = "${var.name}/dp-email" },
+    # Given: your OTLP endpoint's credentials, for Alloy (monitoring.tf).
+    var.telemetry.otlp_auth == "none" ? {} : { monitoring-given = "${var.name}/monitoring-given" },
   )
 
   # The Kubernetes Secrets External Secrets writes, <name>-<key>, each from these secrets,

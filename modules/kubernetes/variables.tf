@@ -124,6 +124,12 @@ variable "ingress" {
   default = null
 }
 
+variable "clamav_mirror" {
+  description = "A ClamAV signature mirror (https). Null: ClamAV's CDN, or none in an air-gapped install."
+  type        = string
+  default     = null
+}
+
 variable "image_registry" {
   description = "Where every image is copied to (the chart's global.imageRegistry). Null: their public registries."
   type        = string
@@ -156,4 +162,17 @@ variable "costing_worker_role_arn" {
   description = "The costing worker's own role: set, the chart gives it its own service account."
   type        = string
   default     = null
+}
+
+variable "monitoring" {
+  description = "Whether there's monitoring at all (enabled), and where Alloy sends: otlp_endpoint (with otlp_auth none, basic or bearer, its credentials in the Secrets Manager secret named secret), or, without one, the bundled Loki, Tempo and Mimir, on buckets (logs, traces, metrics)."
+  type = object({
+    enabled        = optional(bool, true)
+    otlp_endpoint  = optional(string)
+    otlp_auth      = optional(string, "none")
+    retention_days = optional(number, 30)
+    buckets        = optional(map(string), {})
+    secret         = optional(string)
+  })
+  default = {}
 }

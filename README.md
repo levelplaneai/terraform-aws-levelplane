@@ -63,13 +63,28 @@ account opens every connection.
 
 - At sign-in, and when your directory changes: each person's name, email address, and
   workspace memberships.
-- Every minute: the data plane sends its health and the names of the models it uses, and
-  gets its feature flags back.
+- Every minute: the data plane sends its health, the names of the models it uses, and the
+  costing catalog release it runs. It gets its feature flags back.
+- Levelplane's costing catalog: the processes, tools, and default rates that costing runs
+  on. The data plane downloads each new release. It's Levelplane's own content, and none of
+  your data goes the other way: your parts, drawings, and costings stay in your account.
 - Through the Exchange relay: documents sent to and from other companies. They are
   encrypted, and the relay can't read them.
 
 A `self-hosted` or `air-gapped` install sends nothing to Levelplane. Exchange with other
-companies isn't available in these installs yet.
+companies and costing aren't available in these installs yet: costing needs Levelplane's
+costing catalog.
+
+Every install also has these:
+
+- **Virus scanning:** ClamAV checks each upload before it's stored. It updates its
+  signatures from its own servers.
+- **Monitoring:** Grafana Alloy collects the pods' logs, the cluster's metrics, and the
+  apps' traces, metrics, and logs. By default the install keeps them in its own Grafana
+  stack (Loki, Tempo, and Mimir, on S3 buckets in your account). People who may edit the
+  workspace open it at `https://<web_hostname>/grafana`, signed in as they sign in to
+  Levelplane. You can send everything to your own monitoring instead, or turn monitoring
+  off. See [monitoring](#monitoring).
 
 ## Before you start
 
@@ -85,7 +100,9 @@ the cluster. Get these ready for your install type:
   path. The chart's release notes list the chart's images. The `images` output lists the
   others. Copy the `levelplane`, `external-secrets`, and `aws-load-balancer-controller`
   charts to an OCI registry, such as ECR. Copy `gvisor.tar.bz2` from the gVisor release to
-  an S3 bucket in the same region.
+  an S3 bucket in the same region. ClamAV can't reach its servers: set `clamav_mirror` to a
+  signature mirror of your own. Without one, ClamAV uses the signatures in its image, which
+  get older until you upgrade.
 
 ### Optional: choose the agent's models
 
@@ -238,8 +255,7 @@ After `terraform apply`, give Levelplane the `link_key_arn` output.
 	[deploy Levelplane with your own tools](#deploy-levelplane-with-your-own-tools).
 
 	To use your own network, cluster, database, or bucket, see
-	[use your own infrastructure](#use-your-own-infrastructure). To add chart values, such
-	as `clamav.freshclam.mirror` for an `air-gapped` install, set
+	[use your own infrastructure](#use-your-own-infrastructure). To add chart values, set
 	`values = [file("values.yaml")]` on the submodule. The Inputs tab of each module in the
 	Terraform Registry lists every variable and its default.
 
@@ -363,6 +379,32 @@ To fill every secret yourself, set `generate_secrets = false` and give
 `sandbox_token_sha256`. An install from module `0.2.0` sets `generate_secrets = false`
 before it upgrades. Otherwise Terraform replaces the secrets you filled. Secrets Manager
 keeps each replaced value as the `AWSPREVIOUS` version.
+
+## Monitoring
+
+By default, the install keeps 30 days of logs, metrics, and traces. Set
+`telemetry.retention_days` to change that. The stack needs about 4 GB of memory, which the
+default node group has.
+
+To send it all to your own monitoring over OTLP instead, give your endpoint and how it
+signs in. The install then stores nothing:
+
+```hcl
+telemetry = {
+	otlp_endpoint = "https://otlp-gateway-prod-us-east-0.grafana.net/otlp"
+	otlp_auth     = "basic" # or "bearer", or "none"
+}
+secrets = {
+	otlp_username = var.otlp_username # with "bearer": otlp_token
+	otlp_password = var.otlp_password
+}
+```
+
+With a cluster of your own, the bundled stack needs the EBS CSI driver add-on for its
+volumes.
+
+To install no monitoring at all, set `telemetry = { enabled = false }`. The apps then export
+nothing, and only `kubectl logs` shows what they do.
 
 ## Change passwords and keys
 
