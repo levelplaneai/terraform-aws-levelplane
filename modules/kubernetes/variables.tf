@@ -1,3 +1,14 @@
+variable "cloud" {
+  description = "aws or gcp: the root module that calls this one. It decides the chart's storage, keys, models and Ingress, and the secret store."
+  type        = string
+  default     = "aws"
+
+  validation {
+    condition     = contains(["aws", "gcp"], var.cloud)
+    error_message = "cloud is aws or gcp."
+  }
+}
+
 variable "mode" {
   description = "byoc, self-hosted or air-gapped, as the root module's."
   type        = string
@@ -15,16 +26,8 @@ variable "region" {
   type = string
 }
 
-variable "cluster_name" {
-  type = string
-}
-
-variable "vpc_id" {
-  type = string
-}
-
-variable "vpc_cidr" {
-  description = "Pods' addresses (the VPC CNI gives them the VPC's): whose X-Forwarded-For the control plane believes."
+variable "pod_cidr" {
+  description = "Pods' addresses (on EKS the VPC's, which the VPC CNI gives them): whose X-Forwarded-For the control plane believes."
   type        = string
 }
 
@@ -44,36 +47,74 @@ variable "files_bucket" {
   type = string
 }
 
-variable "tenant_keys_prefix" {
-  type = string
-}
-
-variable "exchange_signing_prefix" {
-  type = string
-}
-
 variable "database_host" {
   type = string
 }
 
-variable "database_setup" {
-  description = "The Job that creates the apps' users and databases, as the master user: the Secrets Manager secret holding its credentials, and the Kubernetes service account allowed to read it. Null: no Job."
+variable "bundled_temporal" {
+  description = "Run the chart's Temporal, on the database at database_host as the temporal user. False: a Temporal of yours."
+  type        = bool
+  default     = true
+}
+
+variable "external_secrets" {
+  description = "Kubernetes Secret name => the secrets (names or ARNs) External Secrets copies into it, each a JSON object, a later one's keys winning."
+  type        = map(list(string))
+}
+
+variable "external_secret_values" {
+  description = "Kubernetes Secret name => its keys, each copied from a secret holding a single value (Cloud SQL's DATABASE_URLs)."
+  type        = map(map(string))
+  default     = {}
+}
+
+variable "aws" {
+  description = "On AWS: the cluster and VPC (the Load Balancer Controller's), the key alias prefixes, the database setup Job (the Secrets Manager secret holding the master user's credentials, and the Kubernetes service account allowed to read it; null: no Job), Bedrock, and the costing worker's role."
   type = object({
-    admin_secret_arn = string
-    service_account  = string
+    cluster_name            = string
+    vpc_id                  = string
+    tenant_keys_prefix      = string
+    exchange_signing_prefix = string
+    database_setup = optional(object({
+      admin_secret_arn = string
+      service_account  = string
+    }))
+    bedrock = optional(object({
+      geography = string
+      models    = object({ fast = string, standard = string })
+    }))
+    costing_worker_role_arn = optional(string)
   })
   default = null
 }
 
-variable "external_secrets" {
-  description = "Kubernetes Secret name => the Secrets Manager secrets (names or ARNs) External Secrets copies into it, a later one's keys winning."
-  type        = map(list(string))
-}
-
-variable "bedrock" {
+variable "gcp" {
+  description = <<-EOT
+    On GCP: the project, the key rings, the Google service accounts the worker and the
+    costing worker act as, the relay's bucket, Vertex AI, the control plane's signing ring and
+    its Kubernetes service account, the Ingress's address, the cert-manager issuer of its
+    certificates (null: none, TLS Secrets of your own), and External Secrets' Kubernetes
+    service account.
+  EOT
   type = object({
-    geography = string
-    models    = object({ fast = string, standard = string })
+    project_id                       = string
+    tenant_keys_key_ring             = string
+    exchange_signing_key_ring        = optional(string)
+    worker_service_account           = string
+    costing_worker_service_account   = optional(string)
+    relay_bucket                     = optional(string)
+    external_secrets_service_account = string
+    vertex_ai = optional(object({
+      location = string
+      models   = object({ fast = string, standard = string })
+    }))
+    control_plane_signing = optional(object({
+      key_ring        = string
+      service_account = string
+    }))
+    ingress_ip     = optional(string)
+    internal_ip    = optional(bool, false)
+    cluster_issuer = optional(string)
   })
   default = null
 }
@@ -105,10 +146,14 @@ variable "first_workspace" {
 }
 
 variable "email" {
+  description = "SMTP: the password is smtp-password in the Kubernetes Secret <name>-<secret>."
   type = object({
     from_address  = string
     smtp_host     = string
+    smtp_port     = optional(number, 587)
+    smtp_security = optional(string, "starttls")
     smtp_username = string
+    secret        = optional(string, "dp-email")
   })
   default = null
 }
@@ -119,7 +164,7 @@ variable "ingress" {
     control_plane_hostname  = optional(string)
     exchange_relay_hostname = optional(string)
     public_api_hostname     = optional(string)
-    certificate_arn         = string
+    certificate_arn         = optional(string)
   })
   default = null
 }
@@ -156,12 +201,6 @@ variable "sandbox_secret" {
 variable "sandbox_token_sha256" {
   type    = string
   default = null
-}
-
-variable "costing_worker_role_arn" {
-  description = "The costing worker's own role: set, the chart gives it its own service account."
-  type        = string
-  default     = null
 }
 
 variable "monitoring" {

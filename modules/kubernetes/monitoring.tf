@@ -23,7 +23,9 @@ locals {
       "docker.io/grafana/alloy:v1.21.3",
       "ghcr.io/grafana/alloy-operator:1.14.4",
       "quay.io/prometheus-operator/prometheus-config-reloader:v0.94.2",
-      "quay.io/prometheus/node-exporter:v1.13.1",
+    ],
+    local.on_aws ? ["quay.io/prometheus/node-exporter:v1.13.1"] : [],
+    [
       "registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.20.0",
       "registry.k8s.io/kubectl:v1.34.9",
     ],
@@ -45,6 +47,22 @@ locals {
   }
 
   s3_endpoint = "s3.${var.region}.amazonaws.com"
+  bucket      = { for k in ["logs", "traces", "metrics"] : k => lookup(var.monitoring.buckets, k, "") }
+
+  # Each backend's object store: S3 through Pod Identity, or Cloud Storage through Workload
+  # Identity (each backend's Kubernetes service account is granted its own bucket).
+  loki_storage = [
+    { type = "s3", bucketNames = { for k in ["chunks", "ruler", "admin"] : k => local.bucket.logs }, s3 = { region = var.region } },
+    { type = "gcs", bucketNames = { for k in ["chunks", "ruler", "admin"] : k => local.bucket.logs } },
+  ][local.on_aws ? 0 : 1]
+  tempo_storage = [
+    { backend = "s3", s3 = { bucket = local.bucket.traces, endpoint = local.s3_endpoint, region = var.region } },
+    { backend = "gcs", gcs = { bucket_name = local.bucket.traces } },
+  ][local.on_aws ? 0 : 1]
+  mimir_storage = [
+    { backend = "s3", s3 = { endpoint = local.s3_endpoint, region = var.region, bucket_name = local.bucket.metrics } },
+    { backend = "gcs", gcs = { bucket_name = local.bucket.metrics } },
+  ][local.on_aws ? 0 : 1]
 
   # Where Alloy sends: the bundled backends, or the customer's endpoint. From tuples: a
   # conditional can't return objects of different shapes.
@@ -83,26 +101,30 @@ locals {
       destinations = local.monitoring_destinations
       # Each feature on the collector made for it.
       clusterMetrics = { enabled = true, collector = "alloy-metrics" }
-      # The nodes' own CPU, memory, disk and network, from node-exporter.
-      hostMetrics    = { enabled = true, collector = "alloy-metrics", linuxHosts = { enabled = true } }
       clusterEvents  = { enabled = true, collector = "alloy-singleton" }
-      podLogsViaLoki = { enabled = true, collector = "alloy-logs" }
       applicationObservability = {
         enabled   = true
         collector = "alloy-receiver"
         receivers = { otlp = { http = { enabled = true, port = 4318 }, grpc = { enabled = true, port = 4317 } } }
       }
-      telemetryServices = {
-        kube-state-metrics = { deploy = true }
-        node-exporter      = { deploy = true }
-      }
       collectors = {
         alloy-metrics   = { presets = ["clustered", "statefulset"] }
-        alloy-logs      = { presets = ["filesystem-log-reader", "daemonset"] }
+        alloy-logs      = { presets = local.on_aws ? ["filesystem-log-reader", "daemonset"] : ["clustered", "statefulset"] }
         alloy-receiver  = { presets = ["deployment"] }
         alloy-singleton = { presets = ["singleton"] }
       }
     },
+    # On EKS, the nodes' own CPU, memory, disk and network from node-exporter, and the pods'
+    # logs read from each node's disk. GKE Autopilot runs no pod with the host's network or
+    # files: the pods' logs come through the Kubernetes API, and the nodes are Google's.
+    [{
+      hostMetrics       = { enabled = true, collector = "alloy-metrics", linuxHosts = { enabled = true } }
+      podLogsViaLoki    = { enabled = true, collector = "alloy-logs" }
+      telemetryServices = { kube-state-metrics = { deploy = true }, node-exporter = { deploy = true } }
+      }, {
+      podLogsViaKubernetesApi = { enabled = true, collector = "alloy-logs" }
+      telemetryServices       = { kube-state-metrics = { deploy = true }, node-exporter = { deploy = false } }
+    }][local.on_aws ? 0 : 1],
     [{}, { global = { image = { registry = local.registry }, imageRegistry = local.registry } }][local.registry == null ? 0 : 1],
   )
 
@@ -112,17 +134,13 @@ locals {
       loki = {
         auth_enabled = false
         commonConfig = { replication_factor = 1 }
-        storage = {
-          type        = "s3"
-          bucketNames = { for k in ["chunks", "ruler", "admin"] : k => lookup(var.monitoring.buckets, "logs", "") }
-          s3          = { region = var.region }
-        }
+        storage      = local.loki_storage
         schemaConfig = { configs = [{
-          from  = "2025-01-01", store = "tsdb", object_store = "s3", schema = "v13"
+          from  = "2025-01-01", store = "tsdb", object_store = local.loki_storage.type, schema = "v13"
           index = { prefix = "index_", period = "24h" }
         }] }
         limits_config = { retention_period = local.retention }
-        compactor     = { retention_enabled = true, delete_request_store = "s3" }
+        compactor     = { retention_enabled = true, delete_request_store = local.loki_storage.type }
       }
       singleBinary   = { replicas = 1, persistence = { enabled = false } }
       backend        = { replicas = 0 }
@@ -146,11 +164,7 @@ locals {
         reportingEnabled  = false
         retention         = local.retention
         extraVolumeMounts = [{ name = "data", mountPath = "/var/tempo" }]
-        storage = { trace = {
-          backend = "s3"
-          s3      = { bucket = lookup(var.monitoring.buckets, "traces", ""), endpoint = local.s3_endpoint, region = var.region }
-          wal     = { path = "/var/tempo/wal" }
-        } }
+        storage           = { trace = merge(local.tempo_storage, { wal = { path = "/var/tempo/wal" } }) }
         receivers = { otlp = { protocols = {
           grpc = { endpoint = "0.0.0.0:4317" }
           http = { endpoint = "0.0.0.0:4318" }
@@ -165,8 +179,8 @@ locals {
 
   # Mimir's classic path (no Kafka), one replica of each, replication factor 1. The ingester
   # keeps up to two hours of samples before uploading them, so it and the two other
-  # stateful parts get a volume (gp3, made in cluster_manifests).
-  mimir_volume = { enabled = true, storageClass = "gp3" }
+  # stateful parts get a volume (on EKS gp3, made in cluster_manifests; on GKE the default).
+  mimir_volume = [{ enabled = true, storageClass = "gp3" }, { enabled = true }][local.on_aws ? 0 : 1]
   mimir_values = merge(
     {
       kafka              = { enabled = false }
@@ -183,11 +197,8 @@ locals {
         usage_stats          = { enabled = false }
         ingest_storage       = { enabled = false }
         ingester             = { push_grpc_method_enabled = true, ring = { replication_factor = 1 } }
-        common = { storage = {
-          backend = "s3"
-          s3      = { endpoint = local.s3_endpoint, region = var.region, bucket_name = lookup(var.monitoring.buckets, "metrics", "") }
-        } }
-        blocks_storage = { storage_prefix = "blocks" }
+        common               = { storage = local.mimir_storage }
+        blocks_storage       = { storage_prefix = "blocks" }
         limits = {
           compactor_blocks_retention_period = "${var.monitoring.retention_days}d"
           max_global_series_per_user        = 1000000
@@ -276,17 +287,17 @@ locals {
   # and who may reach Grafana: the web app's pods alone.
   monitoring_manifests = [[], concat(
     [{ apiVersion = "v1", kind = "Namespace", metadata = { name = local.monitoring_namespace } }],
+    local.on_aws && local.bundled_monitoring ? [{
+      apiVersion           = "storage.k8s.io/v1"
+      kind                 = "StorageClass"
+      metadata             = { name = "gp3" }
+      provisioner          = "ebs.csi.aws.com"
+      volumeBindingMode    = "WaitForFirstConsumer"
+      allowVolumeExpansion = true
+      reclaimPolicy        = "Delete"
+      parameters           = { type = "gp3", encrypted = "true" }
+    }] : [],
     [[
-      {
-        apiVersion           = "storage.k8s.io/v1"
-        kind                 = "StorageClass"
-        metadata             = { name = "gp3" }
-        provisioner          = "ebs.csi.aws.com"
-        volumeBindingMode    = "WaitForFirstConsumer"
-        allowVolumeExpansion = true
-        reclaimPolicy        = "Delete"
-        parameters           = { type = "gp3", encrypted = "true" }
-      },
       {
         apiVersion = "networking.k8s.io/v1"
         kind       = "NetworkPolicy"

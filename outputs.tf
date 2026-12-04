@@ -1,25 +1,29 @@
 module "kubernetes" {
   source = "./modules/kubernetes"
 
-  mode                    = var.mode
-  name                    = var.name
-  namespace               = local.namespace
-  region                  = local.region
-  cluster_name            = local.cluster.name
-  vpc_id                  = local.vpc_id
-  vpc_cidr                = local.vpc_cidr
-  control_plane_url       = var.levelplane.control_plane_url
-  relay_url               = var.levelplane.relay_url
-  files_bucket            = local.files_bucket
-  tenant_keys_prefix      = local.tenant_keys_prefix
-  exchange_signing_prefix = local.exchange_signing_prefix
-  database_host           = local.database_host
-  database_setup = var.database.create ? {
-    admin_secret_arn = aws_db_instance.this[0].master_user_secret[0].secret_arn
-    service_account  = local.service_accounts.database_setup
-  } : null
+  cloud             = "aws"
+  mode              = var.mode
+  name              = var.name
+  namespace         = local.namespace
+  region            = local.region
+  pod_cidr          = local.vpc_cidr
+  control_plane_url = var.levelplane.control_plane_url
+  relay_url         = var.levelplane.relay_url
+  files_bucket      = local.files_bucket
+  database_host     = local.database_host
+  aws = {
+    cluster_name            = local.cluster.name
+    vpc_id                  = local.vpc_id
+    tenant_keys_prefix      = local.tenant_keys_prefix
+    exchange_signing_prefix = local.exchange_signing_prefix
+    database_setup = var.database.create ? {
+      admin_secret_arn = aws_db_instance.this[0].master_user_secret[0].secret_arn
+      service_account  = local.service_accounts.database_setup
+    } : null
+    bedrock                 = local.bedrock
+    costing_worker_role_arn = var.costing_worker ? aws_iam_role.pods["costing-worker"].arn : null
+  }
   external_secrets = local.external_secrets
-  bedrock          = local.bedrock
   anthropic_api    = local.internet && var.bedrock == null
   sign_in          = local.own_control_plane ? var.sign_in : null
   first_workspace  = local.own_control_plane ? var.first_workspace : null
@@ -49,8 +53,7 @@ module "kubernetes" {
   sandbox_label         = local.sandbox_label
   sandbox_secret        = var.generate_secrets ? "dp-sandbox" : "dp-app"
   # A digest of a random token says nothing of it: it's in the chart's values and pod specs.
-  sandbox_token_sha256    = var.generate_secrets ? nonsensitive(sha256(random_password.sandbox_token[0].result)) : var.sandbox_token_sha256
-  costing_worker_role_arn = var.costing_worker ? aws_iam_role.pods["costing-worker"].arn : null
+  sandbox_token_sha256 = var.generate_secrets ? nonsensitive(sha256(random_password.sandbox_token[0].result)) : var.sandbox_token_sha256
 }
 
 output "helm_values" {
